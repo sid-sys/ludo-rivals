@@ -1,0 +1,31 @@
+name: Check lock
+
+# Started by hand. Shows that the password secret opens the locked game on a Mac.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      # Logs of a public repository are public: never print file names or contents here.
+      - name: Open the locked game
+        env:
+          GAME_PASSWORD: ${{ secrets.GAME_PASSWORD }}
+        run: |
+          set -o pipefail
+          test -n "$GAME_PASSWORD" || { echo "The secret GAME_PASSWORD is missing"; exit 1; }
+          folder="$RUNNER_TEMP/game"
+          mkdir -p "$folder"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in game.locked -pass env:GAME_PASSWORD 2>/dev/null \
+            | tar -xzf - -C "$folder" 2>/dev/null || { echo "Could not open the game. Check the password."; exit 1; }
+          echo "Opened. Files: $(find "$folder" -type f | wc -l)"

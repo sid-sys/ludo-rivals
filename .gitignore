@@ -1,0 +1,11 @@
+# Everything is kept out unless it is named here.
+*
+!.gitignore
+!.gitattributes
+!README.md
+!lock.ps1
+!unlock.ps1
+!game.locked
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
