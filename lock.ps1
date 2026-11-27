@@ -11,7 +11,21 @@ $locked = Join-Path $env:TEMP "game-$id.locked"
 
 try {
     Write-Host 'Packing the game...'
-    & $tar -czf $pack -C $project Assets Packages ProjectSettings Docs
+    # Left out: the big sound library (the game has its own copies in LudoRivals) and pack demos.
+    $skip = @(
+        'Assets/Ultimate Casual Game SFX and Music Pack*',
+        'Assets/Feel/FeelDemos*',
+        'Assets/Feel/MMFeedbacks*',
+        'Assets/Feel/MMTools*',
+        'Assets/Feel/Skills*',
+        'Assets/Feel/NiceVibrations/Demo*',
+        'Assets/Feel/NiceVibrations/HapticSamples*',
+        'Assets/JMO Assets/Cartoon FX Remaster/Demo Assets*',
+        'Assets/JMO Assets/Cartoon FX Remaster/CFXRF Demo.unity*',
+        'Assets/JMO Assets/*.unitypackage*',
+        'Assets/Lana Studio/Hyper Casual FX/Demo*'
+    ) | ForEach-Object { "--exclude=$_" }
+    & $tar @skip -czf $pack -C $project Assets Packages ProjectSettings Docs
     if ($LASTEXITCODE -ne 0) { throw 'Packing failed.' }
 
     Write-Host ''
