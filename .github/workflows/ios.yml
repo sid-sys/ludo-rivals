@@ -1,6 +1,6 @@
 name: iOS build
 
-# Started by hand. The Xcode project is made on the developer PC, locked with the password, and attached to the
+# Started by hand. The Xcode project is made on the developer PC, locked with a password, and attached to the
 # release "ios-build". This Mac opens it, builds the app and sends it to App Store Connect.
 # Logs of a public repository are public: never print file names or contents here.
 on:
@@ -37,13 +37,13 @@ jobs:
 
       - name: Open the locked project
         env:
-          GAME_PASSWORD: ${{ secrets.GAME_PASSWORD }}
+          IOS_PASSWORD: ${{ secrets.IOS_PASSWORD }}
         run: |
           set -o pipefail
-          test -n "$GAME_PASSWORD" || { echo "The secret GAME_PASSWORD is missing"; exit 1; }
+          test -n "$IOS_PASSWORD" || { echo "The secret IOS_PASSWORD is missing"; exit 1; }
           mkdir -p "$RUNNER_TEMP/proj"
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$RUNNER_TEMP/ios-xcode.locked" -pass env:GAME_PASSWORD 2>/dev/null \
-            | tar -xzf - -C "$RUNNER_TEMP/proj" 2>/dev/null || { echo "Could not open the project. The password typed on the PC is not the GAME_PASSWORD secret."; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$RUNNER_TEMP/ios-xcode.locked" -pass env:IOS_PASSWORD 2>/dev/null \
+            | tar -xzf - -C "$RUNNER_TEMP/proj" 2>/dev/null || { echo "Could not open the project. Run ios-build.ps1 on the PC again."; exit 1; }
           rm "$RUNNER_TEMP/ios-xcode.locked"
           # A project made on Windows loses the "may run" mark on its tools.
           chmod -R 755 "$RUNNER_TEMP/proj"
