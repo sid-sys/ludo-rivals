@@ -1,0 +1,161 @@
+name: iOS build
+
+# Started by hand. The Xcode project is made on the developer PC, locked with the password, and attached to the
+# release "ios-build". This Mac opens it, builds the app and sends it to App Store Connect.
+# Logs of a public repository are public: never print file names or contents here.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number the app must have"
+        required: true
+      upload:
+        description: "Send the build to App Store Connect (TestFlight)?"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac - build and upload
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check Xcode is version 26 or newer (Apple rule)
+        run: |
+          xcodebuild -version
+          echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"
+          major=$(xcodebuild -version | head -1 | sed -E 's/Xcode ([0-9]+).*/\1/')
+          if [ "$major" -lt 26 ]; then echo "Xcode $major is too old. Need 26 or newer."; exit 1; fi
+
+      - name: Download the locked project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download ios-build -p ios-xcode.locked -D "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
+
+      - name: Open the locked project
+        env:
+          GAME_PASSWORD: ${{ secrets.GAME_PASSWORD }}
+        run: |
+          set -o pipefail
+          test -n "$GAME_PASSWORD" || { echo "The secret GAME_PASSWORD is missing"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/proj"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$RUNNER_TEMP/ios-xcode.locked" -pass env:GAME_PASSWORD 2>/dev/null \
+            | tar -xzf - -C "$RUNNER_TEMP/proj" 2>/dev/null || { echo "Could not open the project. The password typed on the PC is not the GAME_PASSWORD secret."; exit 1; }
+          rm "$RUNNER_TEMP/ios-xcode.locked"
+          # A project made on Windows loses the "may run" mark on its tools.
+          chmod -R 755 "$RUNNER_TEMP/proj"
+          echo "Opened."
+
+      - name: Install Google ads libraries
+        run: |
+          cd "$RUNNER_TEMP/proj"
+          if [ ! -f Podfile ]; then
+            printf '%s\n' \
+              "source 'https://cdn.cocoapods.org/'" \
+              "platform :ios, '15.0'" \
+              "target 'UnityFramework' do" \
+              "  pod 'Google-Mobile-Ads-SDK', '~> 13.9'" \
+              "  pod 'GoogleUserMessagingPlatform', '3.1.0'" \
+              "end" \
+              "target 'Unity-iPhone' do" \
+              "end" \
+              "use_frameworks! :linkage => :static" > Podfile
+          fi
+          # Unity also lists the old, very large GitHub list of libraries. The fast one is enough.
+          sed -i '' '/CocoaPods\/Specs/d' Podfile
+          pod install --repo-update > "$RUNNER_TEMP/pods.log" 2>&1 || {
+            grep -E "^\[!\]" -A4 "$RUNNER_TEMP/pods.log" | sed -E 's#(/[^ :`]+)+#<path>#g' | head -20; exit 1; }
+          grep -E "^Installing (Google)" "$RUNNER_TEMP/pods.log" || true
+
+      - name: Save App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          test -n "$ASC_KEY_P8" || { echo "The secret ASC_KEY_P8 is missing"; exit 1; }
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+      - name: Build the app
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cd "$RUNNER_TEMP/proj"
+          if [ -d Unity-iPhone.xcworkspace ]; then TARGET="-workspace Unity-iPhone.xcworkspace"; else TARGET="-project Unity-iPhone.xcodeproj"; fi
+          xcodebuild $TARGET -scheme Unity-iPhone -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            archive > "$RUNNER_TEMP/archive.log" 2>&1 || {
+              echo "Build failed. Error lines (paths hidden):"
+              grep -E "error:|^ld: |Undefined symbol" "$RUNNER_TEMP/archive.log" | sed -E 's#(/[^ :]+)+#<path>#g' | sort -u | head -25
+              exit 1; }
+          echo "Built."
+
+      - name: Make the .ipa
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportPath "$RUNNER_TEMP/ipa" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" > "$RUNNER_TEMP/export.log" 2>&1 || {
+              echo "Export failed. Error lines (paths hidden):"
+              grep -E "error|Error" "$RUNNER_TEMP/export.log" | sed -E 's#(/[^ :]+)+#<path>#g' | sort -u | head -25
+              exit 1; }
+          echo "The .ipa is made."
+
+      - name: Check the .ipa
+        env:
+          WANT_BUILD: ${{ inputs.build }}
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir check && unzip -q ipa/*.ipa -d check
+          plist=$(echo check/Payload/*.app/Info.plist)
+          read_key() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist" 2>/dev/null || echo "MISSING"; }
+          for key in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion DTXcode DTSDKName MinimumOSVersion \
+                     GADApplicationIdentifier ITSAppUsesNonExemptEncryption; do
+            echo "$key = $(read_key $key)"
+          done
+          echo "SKAdNetwork entries: $(read_key SKAdNetworkItems | grep -c SKAdNetworkIdentifier)"
+          test "$(read_key CFBundleIdentifier)" = "com.tetradevelopers.ludorivals" || { echo "Wrong bundle ID"; exit 1; }
+          test "$(read_key CFBundleVersion)" = "$WANT_BUILD" || { echo "Wrong build number"; exit 1; }
+          test "$(read_key GADApplicationIdentifier)" = "ca-app-pub-2778983812131153~2019463441" || { echo "Wrong AdMob app ID"; exit 1; }
+          rm -rf check
+
+      - name: Send to App Store Connect
+        if: ${{ inputs.upload }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          code=0
+          xcrun altool --upload-app --type ios -f "$RUNNER_TEMP"/ipa/*.ipa \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" > "$RUNNER_TEMP/upload.log" 2>&1 || code=$?
+          grep -E "UPLOAD SUCCEEDED|No errors uploading|ERROR|error|Delivery UUID" "$RUNNER_TEMP/upload.log" | sed -E 's#(/[^ :]+)+#<path>#g' | sort -u | head -25
+          # altool can end well even when Apple refused the file, so the words are checked too.
+          if grep -qE "UPLOAD FAILED|ERROR ITMS|Failed to upload" "$RUNNER_TEMP/upload.log"; then exit 1; fi
+          exit $code
