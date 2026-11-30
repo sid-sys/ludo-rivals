@@ -9,3 +9,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
+!docs/
+!docs/privacy.html
+!docs/app-ads.txt
+!docs/.nojekyll
