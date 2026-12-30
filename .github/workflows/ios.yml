@@ -1,7 +1,9 @@
 name: iOS build
+run-name: ${{ inputs.adhoc && 'iOS ad hoc' || 'iOS build' }}
 
 # Started by hand. The Xcode project is made on the developer PC, locked with a password, and attached to the
 # release "ios-build". This Mac opens it, builds the app and sends it to App Store Connect.
+# An "ad hoc" run sends nothing to Apple: it gives back a locked app file for the registered test iPhones.
 # Logs of a public repository are public: never print file names or contents here.
 on:
   workflow_dispatch:
@@ -13,6 +15,10 @@ on:
         description: "Send the build to App Store Connect (TestFlight)?"
         type: boolean
         default: true
+      adhoc:
+        description: "Make an app for registered test iPhones (ad hoc) and send nothing to Apple?"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -106,12 +112,13 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          METHOD: ${{ inputs.adhoc && 'release-testing' || 'app-store-connect' }}
         run: |
           cat > "$RUNNER_TEMP/export.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
+            <key>method</key><string>${METHOD}</string>
             <key>teamID</key><string>${TEAM_ID}</string>
             <key>signingStyle</key><string>automatic</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
@@ -147,7 +154,7 @@ jobs:
           rm -rf check
 
       - name: Send to App Store Connect
-        if: ${{ inputs.upload }}
+        if: ${{ inputs.upload && !inputs.adhoc }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -159,3 +166,21 @@ jobs:
           # altool can end well even when Apple refused the file, so the words are checked too.
           if grep -qE "UPLOAD FAILED|ERROR ITMS|Failed to upload" "$RUNNER_TEMP/upload.log"; then exit 1; fi
           exit $code
+
+      # Anyone can download files of a public repository, so the app leaves this Mac only locked.
+      - name: Lock the test app
+        if: ${{ inputs.adhoc }}
+        env:
+          IOS_PASSWORD: ${{ secrets.IOS_PASSWORD }}
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt \
+            -in "$(ls "$RUNNER_TEMP"/ipa/*.ipa | head -1)" -out "$RUNNER_TEMP/adhoc.locked" -pass env:IOS_PASSWORD
+
+      - name: Give back the locked test app
+        if: ${{ inputs.adhoc }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: adhoc
+          path: ${{ runner.temp }}/adhoc.locked
+          retention-days: 3
+          compression-level: 0
